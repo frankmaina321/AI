@@ -4,7 +4,9 @@ import https from "https";
 
 const app = express();
 const port = Number(process.env.PORT || 8787);
-const geminiKey = process.env.GEMINI_API_KEY;
+const geminiKey = process.env.GEMINI_API_KEY?.trim();
+const maxGeminiResponseBytes = 2 * 1024 * 1024;
+const geminiRequestTimeoutMs = 30_000;
 
 // CORS configuration
 app.use((req, res, next) => {
@@ -22,10 +24,11 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: "12mb" }));
 
 app.get("/api/health", (_req, res) => {
-  const isValidKey = geminiKey && 
-    geminiKey !== "your_gemini_api_key_here" && 
-    geminiKey !== "your_AIza_key_here" &&
-    geminiKey.startsWith("AIza");
+  const isValidKey =
+    Boolean(geminiKey) &&
+    !["your_gemini_api_key_here", "your_AIza_key_here", "AIza_your_key_here"].includes(
+      geminiKey
+    );
   
   res.json({
     ok: true,
@@ -56,9 +59,6 @@ app.post("/api/chat", async (req, res) => {
   }
 
   try {
-    console.log("Making request to Gemini API...");
-    console.log("API Key prefix:", geminiKey.substring(0, 10) + "...");
-    
     const requestBody = JSON.stringify({
       system_instruction: {
         parts: [{ text: String(systemPrompt || "") }],
@@ -70,50 +70,55 @@ app.post("/api/chat", async (req, res) => {
       },
     });
 
-    const url = new URL(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`);
+    const url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
     
     const response = await new Promise((resolve, reject) => {
-      const options = {
+      const request = https.request({
         hostname: url.hostname,
         port: 443,
-        path: url.pathname + url.search,
+        path: url.pathname,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(requestBody)
+          'Content-Length': Buffer.byteLength(requestBody),
+          'x-goog-api-key': geminiKey,
         },
-        rejectUnauthorized: false
-      };
+        timeout: geminiRequestTimeoutMs,
+      }, (response) => {
+        const chunks = [];
+        let responseBytes = 0;
 
-      const req = https.request(options, (res) => {
-        let data = '';
-        res.on('data', (chunk) => {
-          data += chunk;
+        response.on('error', reject);
+        response.on('aborted', () => {
+          reject(new Error("Gemini response was interrupted."));
         });
-        res.on('end', () => {
+        response.on('data', (chunk) => {
+          responseBytes += chunk.length;
+          if (responseBytes > maxGeminiResponseBytes) {
+            request.destroy(new Error("Gemini response exceeded the size limit."));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on('end', () => {
           try {
             resolve({
-              status: res.statusCode,
-              headers: res.headers,
-              data: JSON.parse(data)
+              status: response.statusCode,
+              data: JSON.parse(Buffer.concat(chunks).toString("utf8")),
             });
-          } catch (e) {
-            reject(new Error(`Failed to parse response: ${e.message}`));
+          } catch (error) {
+            reject(new Error(`Failed to parse Gemini response: ${error.message}`));
           }
         });
       });
 
-      req.on('error', (error) => {
-        reject(error);
+      request.on('timeout', () => {
+        request.destroy(new Error("Gemini request timed out."));
       });
-
-      req.write(requestBody);
-      req.end();
+      request.on('error', reject);
+      request.end(requestBody);
     });
 
-    console.log("Response status:", response.status);
-    console.log("Gemini response:", JSON.stringify(response.data, null, 2));
-    
     if (response.status !== 200 || response.data?.error) {
       throw new Error(response.data?.error?.message || `Gemini request failed with status ${response.status}`);
     }

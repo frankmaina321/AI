@@ -13,7 +13,8 @@ PERIS is a React + Vite research assistant with:
 1. Install packages:
    - `npm install`
 2. Create `.env` from `.env.example`:
-   - `GEMINI_API_KEY=your_key_here`
+   - Set `GEMINI_API_KEY` to your Google AI Studio key.
+   - Keep `.env` local and never commit API keys. Rotate any key that has been committed or shared.
 3. Start backend server:
    - `npm run dev:server`
 4. Start frontend (new terminal):
